@@ -1,6 +1,6 @@
 import time
 from datetime import datetime, timezone
-from threading import Lock
+from threading import Lock, Thread
 from typing import Optional
 
 from astromechanics import (
@@ -53,17 +53,30 @@ class FocuserDevice:
         # Connection state
         self._connected = False
         self._connecting = False
+        self._connect_thread: Optional[Thread] = None
 
     #######################################
     # ASCOM Methods Common To All Devices #
     #######################################
     def connect(self):
-        """Open the serial port and bring the lens controller up."""
+        """Kick off connection in the background and return immediately.
+
+        Homing/calibration on connect can take ~20s (two settle sleeps plus
+        close-stop and initial-position moves). ASCOM Connect() must return
+        promptly and let the client poll Connecting, so the blocking work runs
+        in a daemon thread (mirrors the ZWO camera/filter-wheel drivers).
+        """
 
         if self._connecting or self._connected:
             return
 
         self._connecting = True
+        self._connect_thread = Thread(target=self._connect_worker, daemon=True)
+        self._connect_thread.start()
+
+    def _connect_worker(self):
+        """Open the serial port and bring the lens controller up."""
+
         try:
             if self.astro is None:
                 self.astro = AstromechanicsDevice(
